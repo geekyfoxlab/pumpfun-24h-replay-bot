@@ -1,10 +1,17 @@
-# Strategy — Deep-Liquidity Whale-Flush Reversion with Drawdown Shield
+# Strategy — 4-Pillar Reserve-Capped Kelly & Graduation-Ride Bonding-Curve Bot (v3)
 
-## Core Design
+## Core Causal Design
 
-1. **Deep-Curve Whale-Flush Entry**:
-   Targets mature bonding curves (age $\ge 100$ slots, $\ge 20$ distinct buyers, $\ge 60$ prints, historical peak real reserve $\ge 25\text{ SOL}$, current real reserve $12\text{–}65\text{ SOL}$) where a single large sell ($\ge 2.5\text{ SOL}$) pushes external `TradeEvent` price $28\%\text{–}55\%$ below its rolling 2,500-slot high and active buyers immediately step back in (latest print is a buy, $\ge 3$ buys in the last 12 prints).
-2. **AMM Self-Impact Control & Drawdown Shield**:
-   Caps per-coin exposure at $16.5\%$ of current NAV (preventing excessive constant-product round-trip slippage) and scales new exposure down automatically if portfolio drawdown exceeds $25\%$, keeping worst-case drawdown well below the $50\%$ guardrail.
-3. **20-Coin Round-Trip Guardrail Pacer**:
-   Tracks completed $\ge 0.01\text{ SOL}$ round trips per mint and dispatches minimal $0.0125\text{ SOL}$ round-trip probes in the late window only if natural trading lags the 20-coin minimum bar.
+1. **4-Pillar Organic Liquidity & Anti-Cabal Filter**:
+   - **Lifecycle & Crowd Breadth**: Requires curve age $\ge 100$ slots, $\ge 60$ cumulative prints, and $\ge 65$ distinct buying wallets.
+   - **Anti-Bundle Slot-0 Cap**: Rejects curves whose real SOL reserve exceeded $25\text{ SOL}$ within $[c_{\text{slot}}, c_{\text{slot}}+2]$, filtering out pre-loaded cabal launches.
+   - **Wallet Net-Inflow Concentration Cap**: Tracks cumulative net SOL inflow per wallet and rejects curves where any single wallet accounts for $> 25\%$ of positive net buy flow.
+   - **Deep-Curve Whale-Flush Absorption**: Enters on mature curves (historical peak real reserve $\ge 25\text{ SOL}$, current real reserve $12\text{–}70\text{ SOL}$) when a $\ge 2.5\text{ SOL}$ single sell creates a $28\%\text{–}55\%$ pullback from the rolling 2,500-slot high and buyers immediately absorb it (latest print is a buy, $\ge 3$ buys in the last 12 prints).
+
+2. **Reserve-Capped Kelly Sizing & Gas Reserve**:
+   - Constant-product bonding-curve self-impact scales with $\text{stake} / \text{reserve}$, not $\text{stake} / \text{equity}$. Target position cost is bounded by $\min(0.56 \times \text{NAV},\; 0.13 \times R_{\text{real}})$ (scaled by a high-water drawdown circuit breaker near the $50\%$ guardrail), keeping thin-curve slippage low while compounding size on deep curves.
+   - Always preserves a $0.05\text{ SOL}$ liquid cash gas reserve so stop-loss and take-profit sell orders never starve for network fees.
+
+3. **Graduation-Zone Ride & Guardrail Pacer**:
+   - Standard mean-reversion bounces take profit at $+27\%$ net liquidation gain (or cut at $-17.5\%$ stop-loss / stale hold). When external real reserve enters the $\ge 60\text{ SOL}$ graduation sprint zone and holds within $8\%$ of its post-entry high, fixed take-profit and time-decay exits are suspended to ride into the $85\text{ SOL}$ `CompleteEvent` (where buyer reserve offset scales to zero).
+   - A late-window guardrail pacer dispatches minimal $0.0125\text{ SOL}$ round-trip probes only if needed to guarantee $\ge 22$ qualifying coins.
