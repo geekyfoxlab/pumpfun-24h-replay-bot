@@ -1,0 +1,7 @@
+{
+  "name": "pumpfun-24h-replay-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT"
+}
