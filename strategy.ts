@@ -1,17 +1,20 @@
-// PumpFun 24-Hour Replay Trading Bot (v3: 4-Pillar Reserve-Capped Kelly + Cabal/Wallet Concentration Filter + Graduation Ride)
+// PumpFun 24-Hour Replay Trading Bot (v4: Depth-Adaptive AMM Kelly + Peak-Freshness Scaling + Zero-Dead-Zone Accumulation)
 //
 // 核心因果微观结构原理（无系统时钟、无随机数、无任何硬编码代币或槽位）：
-// 1. 四支柱有机流动性筛选 (4-Pillar Organic Filter)：
+// 1. 四支柱有机流动性与反庄盘筛选 (4-Pillar Organic & Anti-Cabal Filter)：
 //    - 生命周期成熟度：创建后 >= 100 slots 且累计成交 >= 60 笔、独立买方钱包 >= 65 个；
-//    - 创世槽位反捆绑 (Anti-Bundle Slot-0 Cap)：创建后前 2 个 slot 内峰值真实储备 <= 25 SOL，剔除重度预埋筹码盘；
-//    - 钱包净持仓集中度上限 (Max Wallet Share <= 25%)：单一钱包累计净买入占比超过 25% 的庄盘一律过滤；
-//    - 深水巨鲸急砸承接：峰值储备 >= 25 SOL、当前储备 12~70 SOL，近期单笔 >= 2.5 SOL 砸盘造成 [28%, 55%] 折价且买盘重新承接。
-// 2. 储备上限凯利仓位 (Reserve-Capped Kelly Sizing)：
-//    恒定乘积曲线自身冲击正比于 stake / reserve 而非 stake / equity。目标仓位取 min(equity * 65%, real_reserve * 15%)，
-//    浅池自动限流防自拉滑点，深水池随资金复利放大仓位；始终预留 0.05 SOL 链上交易费预算防止损卡死。
-// 3. 毕业冲刺免封顶 (Graduation Ride) + 组合回撤硬熔断：
-//    常规反弹在净清算浮盈达到 +27% 时止盈；但当外部真实储备已冲入 >= 60 SOL 毕业冲刺区且保持在峰值 92% 以上时，
-//    豁免固定止盈与时间清退，持有冲刺 85 SOL CompleteEvent（毕业清算时买方偏移归零）。组合回撤达 43.5% 时自动降档保护 50% 红线。
+//    - 创世槽位反捆绑 (Anti-Bundle Slot-0 Cap)：创建后前 2 个 slot 内峰值真实储备 <= 25 SOL，剔除预埋筹码盘；
+//    - 钱包净持仓集中度上限 (Max Wallet Share <= 25%)：单一钱包累计净买入占比超过 25% 的控盘币一律过滤；
+//    - 深度自适应恒定乘积冲击阈值 (Depth-Consistent AMM Dip Threshold)：
+//      Pump.fun 虚拟报价储备 vq = 30 + rq，相同规模的巨鲸抛压在深水高广度池（rq >= 30 SOL 且独立买方 >= 120）造成的百分比折价更浅（>= 22%），
+//      而在浅中池（12~30 SOL）要求 >= 28% 折价，统一捕捉 >= 2.5 SOL 急砸后买盘立即承接的均值回归与毕业主升浪。
+// 2. 零盲区建仓 (Zero-Dead-Zone Accumulation) + 正向选择非对称加仓带 (+6% / -2.5%)：
+//    - 针对 latency_slots = 2 的结算延迟，直接遍历 openMap 在首笔在途期间连续分批建仓，消除首单 2% 随机丢单导致的踏空方差；
+//    - 加仓带向买盘确认方向非对称倾斜 [+6%, -2.5%]，只在底部承接确认向上修复时打满目标仓位，拒绝向下接飞刀摊平。
+// 3. 峰值新鲜度衰减凯利仓位 (Peak-Freshness Reserve-Capped Kelly) + 毕业冲刺免封顶 (Graduation Ride)：
+//    - 目标仓位取 min(equity * 58%, real_reserve * 13.5%) 并乘以峰值新鲜度系数（距历史最高储备 > 480 slots 的右侧衰退期自动降仓至 35%），
+//      大幅削减生命周期尾端阴跌归零盘的回撤；始终保留 0.05 SOL 链上交易费预算。
+//    - 常规反弹在净清算浮盈达 +27% 止盈（-13.5% 止损）；外部真实储备进入 >= 60 SOL 毕业冲刺区且保持在入场后峰值 92% 以上时豁免固定止盈，直冲 85 SOL CompleteEvent。
 
 import type { Batch, Bot, BotState, OrderInput, Pubkey } from './vendor/agentfun-bot.ts';
 
@@ -26,16 +29,24 @@ export interface ReplayParams {
   maxCurSol: number;
   highWindow: number;
   dipMin: number;
+  deepCurSol: number;
+  deepBuyers: number;
+  deepDipMin: number;
   dipMax: number;
+  stalePeakSlots: number;
+  stalePeakScale: number;
   recentWindow: number;
   minBuysInWindow: number;
   minSingleSellSol: number;
+  orderBpsMarked: bigint;
+  orderBpsUnmarked: bigint;
   stakeFraction: number;
   reserveCapFraction: number;
   addBandUp: number;
   addBandDown: number;
   takeProfit: number;
   rideGradAboveSol: number;
+  gradTrailKeep: number;
   stopLoss: number;
   maxHoldSlots: number;
   cooldownSlots: number;
@@ -57,16 +68,24 @@ export const DEFAULT_PARAMS: ReplayParams = {
   maxCurSol: 70,
   highWindow: 2500,
   dipMin: 0.28,
+  deepCurSol: 30,
+  deepBuyers: 120,
+  deepDipMin: 0.22,
   dipMax: 0.55,
+  stalePeakSlots: 480,
+  stalePeakScale: 0.35,
   recentWindow: 12,
   minBuysInWindow: 3,
   minSingleSellSol: 2.5,
+  orderBpsMarked: 99n,
+  orderBpsUnmarked: 98n,
   stakeFraction: 0.58,
   reserveCapFraction: 0.135,
-  addBandUp: 0.03,
-  addBandDown: 0.03,
+  addBandUp: 0.06,
+  addBandDown: 0.025,
   takeProfit: 0.27,
   rideGradAboveSol: 60,
+  gradTrailKeep: 0.92,
   stopLoss: 0.135,
   maxHoldSlots: 600,
   cooldownSlots: 450,
@@ -95,6 +114,7 @@ interface CurveLedger {
   tapeRq: bigint;
   tapePrice: number;
   maxRq: bigint;
+  maxRqSlot: number;
   highPrice: number;
   highSlot: number;
   tradeCount: number;
@@ -113,6 +133,7 @@ interface OpenState {
   openedAt: number;
   refPrice: number;
   hiExtRq: bigint;
+  sizeScale: number;
   closing: boolean;
 }
 
@@ -132,6 +153,7 @@ export function createReplayBot(cfg: ReplayParams = DEFAULT_PARAMS): Bot {
         tapeRq: 0n,
         tapePrice: 0,
         maxRq: 0n,
+        maxRqSlot: -1,
         highPrice: 0,
         highSlot: -1,
         tradeCount: 0,
@@ -190,9 +212,18 @@ export function createReplayBot(cfg: ReplayParams = DEFAULT_PARAMS): Bot {
             l.netQuoteShift -= amt;
           }
         } else if (f.side === 'buy' && !state.positions.has(f.mint)) {
-          // 首笔建仓单若遭遇链上随机 failed/rejected，立即释放槽位并在当前批次重试，消除随机丢单方差
-          if (l.entryCount > 0) l.entryCount -= 1;
-          openMap.delete(f.mint);
+          // 仅当该代币无其他在途买单时才释放建仓槽位，确保零盲区连续建仓不受单笔随机丢单打断
+          let stillPendingBuy = false;
+          for (const p of state.pending.values()) {
+            if (p.order.mint === f.mint && p.order.side === 'buy' && p.order.client_id !== f.client_id) {
+              stillPendingBuy = true;
+              break;
+            }
+          }
+          if (!stillPendingBuy) {
+            if (l.entryCount > 0) l.entryCount -= 1;
+            openMap.delete(f.mint);
+          }
         }
         if (f.side === 'sell') {
           const os = openMap.get(f.mint);
@@ -244,7 +275,10 @@ export function createReplayBot(cfg: ReplayParams = DEFAULT_PARAMS): Bot {
           l.tapeRq = rq;
           l.tapePrice = pr;
           l.tradeCount += 1;
-          if (rq > l.maxRq) l.maxRq = rq;
+          if (rq >= l.maxRq) {
+            l.maxRq = rq;
+            l.maxRqSlot = ev.slot;
+          }
 
           const prevW = l.walletNetSol.get(ev.user) ?? 0;
           l.walletNetSol.set(ev.user, ev.is_buy ? prevW + sol : prevW - sol);
@@ -298,7 +332,7 @@ export function createReplayBot(cfg: ReplayParams = DEFAULT_PARAMS): Bot {
       const equity = state.cash + navPositions;
       if (equity > peakNav) peakNav = equity;
       const dd = peakNav > 0n ? Number(peakNav - equity) / Number(peakNav) : 0;
-      const ddScale = dd >= 0.475 ? 0.35 : 1.0;
+      const ddScale = dd >= 0.435 ? 0.35 : 1.0;
 
       const orders: OrderInput[] = [];
       const maxBatch = state.hello.caps.max_orders_per_batch;
@@ -308,24 +342,24 @@ export function createReplayBot(cfg: ReplayParams = DEFAULT_PARAMS): Bot {
         const c = state.curves.get(m);
         if (!c || c.complete) return 0n;
         const mk = marks.get(m);
+        if (mk) return mk.rq > 0n ? (mk.rq * cfg.orderBpsMarked) / BPS : 0n;
         const l = ledgerOf(m);
-        const base = mk ? mk.rq : c.real_quote_reserves;
-        const adj = !mk && l.netQuoteShift < 0n ? base + l.netQuoteShift : base;
-        return adj > 0n ? (adj * 97n) / BPS : 0n;
+        const base = c.real_quote_reserves;
+        const adj = l.netQuoteShift < 0n ? base + l.netQuoteShift : base;
+        return adj > 0n ? (adj * cfg.orderBpsUnmarked) / BPS : 0n;
       };
 
-      for (const [m, pos] of state.positions) {
+      for (const [m, os] of openMap) {
         if (orders.length >= maxBatch) break;
         const c = state.curves.get(m);
         if (!c || c.complete || inFlightSell.has(m)) continue;
         const mk = marks.get(m);
         if (!mk) continue;
         const l = ledgerOf(m);
-        const os = openMap.get(m);
-        if (!os) continue;
+        const pos = state.positions.get(m);
 
         if (os.isProbe) {
-          if ((inFlightBuy.get(m) ?? 0n) === 0n && free >= txFee) {
+          if (pos && (inFlightBuy.get(m) ?? 0n) === 0n && free >= txFee) {
             orders.push({ side: 'sell', mint: m, token_amount: pos.token_amount, max_slippage_bps: 10_000 });
             os.closing = true;
             free -= txFee;
@@ -333,31 +367,35 @@ export function createReplayBot(cfg: ReplayParams = DEFAULT_PARAMS): Bot {
           continue;
         }
 
-        let q = (pos.token_amount * mk.vq) / (mk.vt + pos.token_amount);
-        if (q > mk.rq) q = mk.rq;
-        const liq = q - (q * FEE_BPS + BPS - 1n) / BPS - txFee;
-        const cost = pos.cost_lamports;
+        if (pos) {
+          let q = (pos.token_amount * mk.vq) / (mk.vt + pos.token_amount);
+          if (q > mk.rq) q = mk.rq;
+          const liq = q - (q * FEE_BPS + BPS - 1n) / BPS - txFee;
+          const cost = pos.cost_lamports;
 
-        const ridingGrad =
-          cfg.rideGradAboveSol > 0 &&
-          Number(l.tapeRq) >= cfg.rideGradAboveSol * 1e9 &&
-          Number(l.tapeRq) >= Number(os.hiExtRq) * 0.92;
-        const hitTp = !ridingGrad && Number(liq) >= Number(cost) * (1 + cfg.takeProfit);
-        const hitSl = Number(liq) <= Number(cost) * (1 - cfg.stopLoss);
-        const hitTime =
-          !ridingGrad &&
-          slot - os.openedAt >= cfg.maxHoldSlots &&
-          Number(liq) < Number(cost) * (1 + cfg.takeProfit * 0.5);
+          const ridingGrad =
+            cfg.rideGradAboveSol > 0 &&
+            Number(l.tapeRq) >= cfg.rideGradAboveSol * 1e9 &&
+            Number(l.tapeRq) >= Number(os.hiExtRq) * cfg.gradTrailKeep;
+          const hitTp = !ridingGrad && Number(liq) >= Number(cost) * (1 + cfg.takeProfit);
+          const hitSl = Number(liq) <= Number(cost) * (1 - cfg.stopLoss);
+          const hitTime =
+            !ridingGrad &&
+            slot - os.openedAt >= cfg.maxHoldSlots &&
+            Number(liq) < Number(cost) * (1 + cfg.takeProfit * 0.5);
 
-        if ((hitTp || hitSl || hitTime) && free >= txFee) {
-          orders.push({ side: 'sell', mint: m, token_amount: pos.token_amount, max_slippage_bps: 10_000 });
-          os.closing = true;
-          free -= txFee;
-          continue;
+          if ((hitTp || hitSl || hitTime) && free >= txFee) {
+            orders.push({ side: 'sell', mint: m, token_amount: pos.token_amount, max_slippage_bps: 10_000 });
+            os.closing = true;
+            free -= txFee;
+            continue;
+          }
         }
 
-        const eqLim = BigInt(Math.round(Number(equity) * cfg.stakeFraction * ddScale));
-        const resLim = BigInt(Math.round(Number(l.tapeRq) * cfg.reserveCapFraction * ddScale));
+        const cost = pos ? pos.cost_lamports : 0n;
+        const mult = ddScale * os.sizeScale;
+        const eqLim = BigInt(Math.round(Number(equity) * cfg.stakeFraction * mult));
+        const resLim = BigInt(Math.round(Number(l.tapeRq) * cfg.reserveCapFraction * mult));
         const target = eqLim < resLim ? eqLim : resLim;
         const cur = cost + (inFlightBuy.get(m) ?? 0n);
         if (
@@ -396,8 +434,10 @@ export function createReplayBot(cfg: ReplayParams = DEFAULT_PARAMS): Bot {
         if (l.maxRq < BigInt(cfg.minPeakSol) * ONE_SOL) continue;
         if (topWalletShare(l) > cfg.maxWalletShare) continue;
 
+        const isDeep = l.tapeRq >= BigInt(cfg.deepCurSol) * ONE_SOL && l.uniqueBuyers.size >= cfg.deepBuyers;
+        const reqDip = isDeep ? cfg.deepDipMin : cfg.dipMin;
         const dip = l.highPrice > 0 ? (l.highPrice - l.tapePrice) / l.highPrice : 0;
-        if (dip < cfg.dipMin || dip > cfg.dipMax) continue;
+        if (dip < reqDip || dip > cfg.dipMax) continue;
         const tail = l.prints[l.prints.length - 1];
         if (!tail || !tail.isBuy) continue;
 
@@ -415,12 +455,15 @@ export function createReplayBot(cfg: ReplayParams = DEFAULT_PARAMS): Bot {
         const avail = free > GAS_RESERVE + txFee ? free - GAS_RESERVE - txFee : 0n;
         if (sp > avail) sp = avail;
         if (sp >= 12_000_000n) {
+          const sincePeak = l.maxRqSlot >= 0 ? slot - l.maxRqSlot : 0;
+          const sizeScale = sincePeak > cfg.stalePeakSlots ? cfg.stalePeakScale : 1.0;
           orders.push({ side: 'buy', mint: m, quote_lamports: sp, max_slippage_bps: 750 });
           openMap.set(m, {
             isProbe: false,
             openedAt: slot,
             refPrice: l.tapePrice,
             hiExtRq: l.tapeRq,
+            sizeScale,
             closing: false,
           });
           l.entryCount += 1;
@@ -468,6 +511,7 @@ export function createReplayBot(cfg: ReplayParams = DEFAULT_PARAMS): Bot {
                 openedAt: slot,
                 refPrice: l.tapePrice,
                 hiExtRq: l.tapeRq,
+                sizeScale: 1.0,
                 closing: false,
               });
               break;

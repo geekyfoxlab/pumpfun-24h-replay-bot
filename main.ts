@@ -1,4 +1,4 @@
-// PumpFun 24-Hour Replay Trading Bot (v3: 4-Pillar Reserve-Capped Kelly + Cabal Filter + Graduation Ride)
+// PumpFun 24-Hour Replay Trading Bot (v4: Depth-Adaptive AMM Kelly + Peak-Freshness Scaling + Zero-Dead-Zone Accumulation)
 import { runBot } from './vendor/agentfun-bot.ts';
 import { createReplayBot, DEFAULT_PARAMS } from './strategy.ts';
 

@@ -9,5 +9,5 @@ Deterministic deep-curve whale-flush trading bot for [make.fun's PumpFun 24-Hour
 ## Overview
 
 - **Entrypoint**: `main.ts` (Node 22, zero external dependencies)
-- **Strategy**: `strategy.ts` — deep-liquidity single-wallet sell dislocation mean reversion with drawdown shield and 20-coin guardrail pacer (`STRATEGY.md`).
+- **Strategy**: `strategy.ts` — depth-adaptive constant-product whale-flush absorption with peak-freshness reserve-capped Kelly sizing, zero-dead-zone bounce accumulation, graduation-sprint ride, and 20-coin guardrail pacer (`STRATEGY.md`).
 - **License**: MIT (`LICENSE`)
