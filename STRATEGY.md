@@ -9,7 +9,7 @@
    - **Deep-Curve Whale-Flush Absorption**: Enters on mature curves (historical peak real reserve $\ge 25\text{ SOL}$, current real reserve $12\text{–}70\text{ SOL}$) when a $\ge 2.5\text{ SOL}$ single sell creates a $28\%\text{–}55\%$ pullback from the rolling 2,500-slot high and buyers immediately absorb it (latest print is a buy, $\ge 3$ buys in the last 12 prints).
 
 2. **Reserve-Capped Kelly Sizing & Gas Reserve**:
-   - Constant-product bonding-curve self-impact scales with $\text{stake} / \text{reserve}$, not $\text{stake} / \text{equity}$. Target position cost is bounded by $\min(0.58 \times \text{NAV},\; 0.135 \times R_{\text{real}})$ (scaled by a high-water drawdown circuit breaker near the $50\%$ guardrail), keeping thin-curve slippage low while compounding size on deep curves.
+   - Constant-product bonding-curve self-impact scales with $\text{stake} / \text{reserve}$, not $\text{stake} / \text{equity}$. Target position cost is bounded by $\min(0.58 \times \text{NAV},\; 0.135 \times R_{\text{real}})$, adding tranches strictly inside a tight $\pm 3\%$ band around the initial absorption price (preventing averaging down into secondary rug collapses) with a 450-slot post-exit cooldown and at most 2 entries per mint.
    - Always preserves a $0.05\text{ SOL}$ liquid cash gas reserve so stop-loss and take-profit sell orders never starve for network fees.
 
 3. **Graduation-Zone Ride & Guardrail Pacer**:

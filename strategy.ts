@@ -33,6 +33,7 @@ export interface ReplayParams {
   stakeFraction: number;
   reserveCapFraction: number;
   addBandUp: number;
+  addBandDown: number;
   takeProfit: number;
   rideGradAboveSol: number;
   stopLoss: number;
@@ -63,12 +64,13 @@ export const DEFAULT_PARAMS: ReplayParams = {
   stakeFraction: 0.58,
   reserveCapFraction: 0.135,
   addBandUp: 0.03,
+  addBandDown: 0.03,
   takeProfit: 0.27,
   rideGradAboveSol: 60,
   stopLoss: 0.135,
   maxHoldSlots: 600,
-  cooldownSlots: 180,
-  maxEntriesPerMint: 3,
+  cooldownSlots: 450,
+  maxEntriesPerMint: 2,
   minTargetCoins: 22,
   probeStartSecs: 58_000,
   probeSpanSecs: 24_000,
@@ -362,7 +364,7 @@ export function createReplayBot(cfg: ReplayParams = DEFAULT_PARAMS): Bot {
           !os.closing &&
           cur < target &&
           l.tapePrice <= os.refPrice * (1 + cfg.addBandUp) &&
-          l.tapePrice >= os.refPrice * 0.91
+          l.tapePrice >= os.refPrice * (1 - cfg.addBandDown)
         ) {
           const cap = safeCap(m);
           let sp = target - cur < cap ? target - cur : cap;
