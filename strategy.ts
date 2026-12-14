@@ -1,4 +1,4 @@
-// PumpFun 24-Hour Replay Trading Bot (v4: Depth-Adaptive AMM Kelly + Peak-Freshness Scaling + Zero-Dead-Zone Accumulation)
+// PumpFun 24-Hour Replay Trading Bot (v5: King-of-the-Hill Depth-Tiered Kelly + Peak-Freshness Scaling + Zero-Dead-Zone Accumulation)
 //
 // 核心因果微观结构原理（无系统时钟、无随机数、无任何硬编码代币或槽位）：
 // 1. 四支柱有机流动性与反庄盘筛选 (4-Pillar Organic & Anti-Cabal Filter)：
@@ -35,6 +35,11 @@ export interface ReplayParams {
   dipMax: number;
   stalePeakSlots: number;
   stalePeakScale: number;
+  shallowSolCut: number;
+  shallowScale: number;
+  kothSolCut: number;
+  midScale: number;
+  kothScale: number;
   recentWindow: number;
   minBuysInWindow: number;
   minSingleSellSol: number;
@@ -74,6 +79,11 @@ export const DEFAULT_PARAMS: ReplayParams = {
   dipMax: 0.55,
   stalePeakSlots: 480,
   stalePeakScale: 0.35,
+  shallowSolCut: 24,
+  shallowScale: 0.20,
+  kothSolCut: 42,
+  midScale: 0.45,
+  kothScale: 1.50,
   recentWindow: 12,
   minBuysInWindow: 3,
   minSingleSellSol: 2.5,
@@ -456,14 +466,17 @@ export function createReplayBot(cfg: ReplayParams = DEFAULT_PARAMS): Bot {
         if (sp > avail) sp = avail;
         if (sp >= 12_000_000n) {
           const sincePeak = l.maxRqSlot >= 0 ? slot - l.maxRqSlot : 0;
-          const sizeScale = sincePeak > cfg.stalePeakSlots ? cfg.stalePeakScale : 1.0;
+          const freshScale = sincePeak > cfg.stalePeakSlots ? cfg.stalePeakScale : 1.0;
+          const curSol = Number(l.tapeRq) / 1e9;
+          const depthScale =
+            curSol < cfg.shallowSolCut ? cfg.shallowScale : curSol >= cfg.kothSolCut ? cfg.kothScale : cfg.midScale;
           orders.push({ side: 'buy', mint: m, quote_lamports: sp, max_slippage_bps: 750 });
           openMap.set(m, {
             isProbe: false,
             openedAt: slot,
             refPrice: l.tapePrice,
             hiExtRq: l.tapeRq,
-            sizeScale,
+            sizeScale: freshScale * depthScale,
             closing: false,
           });
           l.entryCount += 1;
